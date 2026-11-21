@@ -1,5 +1,7 @@
+import base64
 import hashlib
 import hmac
+import os
 
 import requests
 
@@ -39,10 +41,28 @@ class ZaSend:
         self.timeout = timeout
         self._session = session or requests.Session()
 
-    def send_email(self, **message):
+    def send_email(self, idempotency_key=None, **message):
+        """Send an email. ``attachments`` is a list built with :func:`attachment_from_file` (or
+        ``{"filename": ..., "content": <base64>}`` dicts). With ``idempotency_key`` a retry of the same
+        request within 24 hours returns the first result instead of sending again."""
         if "from_email" in message and "from" not in message:
             message["from"] = message.pop("from_email")
-        return self._request("POST", "/emails/send", json=message)
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        return self._request("POST", "/emails/send", json=message, headers=headers)
+
+    def send_batch(self, emails, idempotency_key=None):
+        """Up to 100 different emails in one call; each item has the fields of :meth:`send_email`.
+
+        A partial failure is not an exception: check ``failed`` and each item's ``status`` in ``results``.
+        """
+        items = []
+        for item in emails:
+            item = dict(item)
+            if "from_email" in item and "from" not in item:
+                item["from"] = item.pop("from_email")
+            items.append({k: v for k, v in item.items() if v is not None})
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        return self._request("POST", "/emails/batch", json={"emails": items}, headers=headers)
 
     def send_template_email(
         self,
@@ -127,11 +147,23 @@ class ZaSend:
     def delete_template(self, template_id):
         return self._request("DELETE", "/templates/{0}".format(template_id))
 
-    def _request(self, method, path, json=None, params=None):
-        headers = {
+    def get_inbound_message(self, message_id):
+        """A received message with its attachment list (no file content)."""
+        return self._request("GET", "/inbound/{0}".format(message_id))
+
+    def download_inbound_attachment(self, message_id, index):
+        """The bytes of one attachment of a received message (``index`` is the attachment id)."""
+        return self._request("GET", "/inbound/{0}/attachments/{1}".format(message_id, int(index)), binary=True)
+
+    def download_inbound_raw(self, message_id):
+        """The original received message (.eml) as bytes."""
+        return self._request("GET", "/inbound/{0}/raw".format(message_id), binary=True)
+
+    def _request(self, method, path, json=None, params=None, headers=None, binary=False):
+        headers = dict(headers or {}, **{
             "Authorization": "Bearer {0}".format(self.api_key),
-            "Accept": "application/json",
-        }
+            "Accept": "*/*" if binary else "application/json",
+        })
         clean_params = {k: v for k, v in (params or {}).items() if v is not None}
         response = self._session.request(
             method,
@@ -144,6 +176,8 @@ class ZaSend:
 
         if response.status_code == 204:
             return None
+        if binary and response.ok:
+            return response.content
 
         try:
             data = response.json()
@@ -156,11 +190,34 @@ class ZaSend:
             message = data.get("message") if isinstance(data, dict) else response.reason
             if response.status_code == 429:
                 raise RateLimitError(message, response.status_code, data)
-            if response.status_code in (400, 422):
+            if response.status_code in (400, 413, 415, 422):
                 raise ValidationError(message, response.status_code, data)
             raise APIError("API error {0}: {1}".format(response.status_code, message), response.status_code, data)
 
         return data
+
+
+def attachment_from_file(path, filename=None):
+    """Read a file into the attachment format the API expects (base64 content)."""
+    with open(path, "rb") as handle:
+        content = base64.b64encode(handle.read()).decode("ascii")
+    return {"filename": filename or os.path.basename(path), "content": content}
+
+
+def verify_webhook_signature_v2(payload_body, secret, signature_header, tolerance=300, now=None):
+    """Check X-zaSend-Signature-V2 ("t=<unix>,v1=<hmac of '<t>.<body>'>") and reject old deliveries."""
+    import time
+
+    parts = dict(item.strip().split("=", 1) for item in (signature_header or "").split(",") if "=" in item)
+    timestamp, received = parts.get("t", ""), parts.get("v1", "")
+    if not timestamp.isdigit() or not received:
+        return False
+    if abs((now if now is not None else time.time()) - int(timestamp)) > tolerance:
+        return False
+    if isinstance(payload_body, bytes):
+        payload_body = payload_body.decode()
+    expected = hmac.new(secret.encode(), "{0}.{1}".format(timestamp, payload_body).encode(), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, received)
 
 
 def verify_webhook_signature(payload_body, secret, signature_header):

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "zasend"
-version = "0.1.2"
+version = "0.3.0"
 description = "Python SDK for the zaSend transactional email API and SMTP service"
 readme = "README.md"
 license = "MIT"

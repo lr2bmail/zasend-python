@@ -1,4 +1,13 @@
-from .client import APIError, RateLimitError, ValidationError, ZaSend, ZaSendError, verify_webhook_signature
+from .client import (
+    APIError,
+    RateLimitError,
+    ValidationError,
+    ZaSend,
+    ZaSendError,
+    attachment_from_file,
+    verify_webhook_signature,
+    verify_webhook_signature_v2,
+)
 
 __all__ = [
     "APIError",
@@ -6,7 +15,9 @@ __all__ = [
     "ValidationError",
     "ZaSend",
     "ZaSendError",
+    "attachment_from_file",
     "verify_webhook_signature",
+    "verify_webhook_signature_v2",
 ]
 
-__version__ = "0.1.2"
+__version__ = "0.3.0"

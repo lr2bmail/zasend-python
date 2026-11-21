@@ -3,7 +3,7 @@ import hmac
 
 import pytest
 
-from zasend import APIError, RateLimitError, ValidationError, ZaSend, ZaSendError, verify_webhook_signature
+from zasend import APIError, RateLimitError, ValidationError, ZaSend, ZaSendError, attachment_from_file, verify_webhook_signature, verify_webhook_signature_v2
 
 
 class Response:
@@ -89,3 +89,83 @@ def test_client_errors_still_behave_like_value_error():
     assert issubclass(RateLimitError, APIError)
     assert issubclass(ValidationError, APIError)
     assert issubclass(ZaSendError, ValueError)
+
+
+def test_attachment_from_file_and_idempotency_key(tmp_path):
+    path = tmp_path / "invoice.pdf"
+    path.write_bytes(b"%PDF-1.4 hello")
+    attachment = attachment_from_file(str(path))
+    assert attachment == {"filename": "invoice.pdf", "content": "JVBERi0xLjQgaGVsbG8="}
+    assert attachment_from_file(str(path), filename="renamed.pdf")["filename"] == "renamed.pdf"
+
+    session = Session(Response({"success": True, "message_id": "msg_1", "status": "queued"}))
+    client = ZaSend("key", session=session)
+    client.send_email(
+        idempotency_key="order-1",
+        from_email="noreply@example.com",
+        to="user@example.com",
+        subject="Invoice",
+        text="See attached",
+        attachments=[attachment],
+    )
+    _args, kwargs = session.calls[0]
+    assert kwargs["headers"]["Idempotency-Key"] == "order-1"
+    assert kwargs["json"]["attachments"][0]["filename"] == "invoice.pdf"
+
+
+def test_attachment_errors_are_validation_errors():
+    for status in (413, 415):
+        client = ZaSend("key", session=Session(Response({"message": "nope"}, status_code=status, ok=False, reason="x")))
+        with pytest.raises(ValidationError):
+            client.send_email(from_email="a@example.com", to="b@example.com", subject="s", text="t")
+
+
+class BinaryResponse(Response):
+    def __init__(self, content, **kwargs):
+        super().__init__(body=ValueError("not json"), **kwargs)
+        self.content = content
+
+
+def test_inbound_downloads_return_bytes_and_use_the_right_paths():
+    session = Session(BinaryResponse(b"%PDF-1.4 hello"))
+    client = ZaSend("key", base_url="https://example.test/api/v1", session=session)
+    assert client.download_inbound_attachment("msg-1", 0) == b"%PDF-1.4 hello"
+    assert client.download_inbound_raw("msg-1") == b"%PDF-1.4 hello"
+    urls = [args[1] for args, _kwargs in session.calls]
+    assert urls == [
+        "https://example.test/api/v1/inbound/msg-1/attachments/0",
+        "https://example.test/api/v1/inbound/msg-1/raw",
+    ]
+    assert session.calls[0][1]["headers"]["Accept"] == "*/*"
+
+
+def test_get_inbound_message_and_download_errors():
+    message = {"id": "msg-1", "attachments": [{"id": 0, "filename": "a.pdf"}]}
+    assert ZaSend("key", session=Session(Response(message))).get_inbound_message("msg-1")["attachments"][0]["id"] == 0
+    missing = ZaSend("key", session=Session(Response({"message": "Files for this message were not kept."},
+                                                      status_code=404, ok=False, reason="Not Found")))
+    with pytest.raises(APIError):
+        missing.download_inbound_raw("msg-1")
+
+
+def test_send_batch_posts_emails_list():
+    session = Session(Response({"success": False, "queued": 1, "failed": 1, "results": []}, status_code=207))
+    client = ZaSend("key", base_url="https://example.test/api/v1", session=session)
+    result = client.send_batch([{"from_email": "a@example.com", "to": "b@example.com", "cc": None},
+                                {"from": "a@example.com", "to": "c@example.com"}], idempotency_key="k1")
+    args, kwargs = session.calls[0]
+    assert args == ("POST", "https://example.test/api/v1/emails/batch")
+    assert kwargs["json"]["emails"][0] == {"from": "a@example.com", "to": "b@example.com"}
+    assert kwargs["headers"]["Idempotency-Key"] == "k1"
+    assert result["failed"] == 1
+
+
+def test_verify_webhook_signature_v2():
+    body = '{"event":"failed"}'
+    sig = hmac.new(b"s3cret", b"1700000000." + body.encode(), hashlib.sha256).hexdigest()
+    header = "t=1700000000,v1=" + sig
+    assert verify_webhook_signature_v2(body, "s3cret", header, now=1700000100)
+    assert verify_webhook_signature_v2(body.encode(), "s3cret", header, now=1700000100)
+    assert not verify_webhook_signature_v2(body, "s3cret", header, now=1700001000)
+    assert not verify_webhook_signature_v2(body + " ", "s3cret", header, now=1700000100)
+    assert not verify_webhook_signature_v2(body, "s3cret", "garbage", now=1700000100)

@@ -40,7 +40,7 @@ result = client.send_email(
 print(result["message_id"])
 ```
 
-You can use an Account API Key (`sk_live_...`) for all methods. A Domain Sending Key (`dsk_live_...`) is restricted to sending email from one verified domain.
+You can use an Account API Key (`sk_live_...`) for all methods. A Domain Sending Key (`dsk_live_...`) is restricted to sending email from one verified domain. In the zaSend dashboard the Domain Sending Key is shown as the **SMTP password** for that domain.
 
 ## Send HTML Email
 
@@ -66,6 +66,18 @@ client.send_email(
 ```
 
 zaSend returns one queued message per `to` recipient. Suppressed recipients reject the whole request so you can fix the list before sending.
+
+## Batch Send
+
+Up to 100 different emails in one call. A partial failure is not an exception: check `failed` and each result's `status`.
+
+```python
+result = client.send_batch([
+    {"from_email": "noreply@yourdomain.com", "to": "ann@example.com", "template": "welcome", "variables": {"name": "Ann"}},
+    {"from_email": "noreply@yourdomain.com", "to": "bob@example.com", "subject": "Receipt", "text": "Thanks, Bob"},
+])
+print(result["queued"], result["failed"], result["results"])
+```
 
 ## Template Send
 
@@ -116,7 +128,11 @@ def send_signup_email(email):
 
 ## Webhook Verification
 
+`verify_webhook_signature_v2(raw_body, secret, request.headers["X-zaSend-Signature-V2"])` also checks the timestamp and rejects deliveries older than 5 minutes. Prefer it over the older check below.
+
 zaSend signs webhook payloads with HMAC-SHA256. Verify the raw request body before trusting webhook data.
+
+For replay protection, zaSend also sends `X-zaSend-Timestamp` and `X-zaSend-Signature-V2: t=<unix>,v1=<hex>`, where `v1` is HMAC-SHA256 of `"<t>.<raw body>"` with the same secret. Reject deliveries older than a few minutes.
 
 ```python
 from zasend import verify_webhook_signature
@@ -170,3 +186,21 @@ except APIError as exc:
 ## License
 
 MIT
+
+## Attachments
+
+Attachments are enabled per account. Build them from files and send:
+
+```python
+from zasend import ZaSend, attachment_from_file
+
+client = ZaSend("sk_live_...", timeout=30)
+client.send_email(
+    idempotency_key="order-1042",  # a retry within 24h returns the first result
+    from_email="billing@yourdomain.com",
+    to="customer@example.com",
+    subject="Your invoice",
+    text="Invoice attached.",
+    attachments=[attachment_from_file("invoice.pdf")],
+)
+```
