@@ -2,6 +2,7 @@ import base64
 import hashlib
 import hmac
 import os
+from urllib.parse import quote
 
 import requests
 
@@ -20,6 +21,8 @@ class APIError(ZaSendError):
         super().__init__(message)
         self.status_code = status_code
         self.body = body
+        #: Set on a 403 when the API key lacks a permission, e.g. ``"inbound"``.
+        self.missing_permission = body.get("missing_permission") if isinstance(body, dict) else None
 
 
 class RateLimitError(APIError):
@@ -146,6 +149,34 @@ class ZaSend:
 
     def delete_template(self, template_id):
         return self._request("DELETE", "/templates/{0}".format(template_id))
+
+    def list_inbound_messages(self, limit=None, domain=None, to=None, unread=None):
+        """Received messages, newest first, without bodies."""
+        return self._request("GET", "/inbound", params={
+            "limit": limit, "domain": domain, "to": to, "unread": "1" if unread else None})
+
+    def list_smtp_passwords(self, domain=None):
+        """SMTP passwords for SMTP apps (never the passwords themselves)."""
+        return self._request("GET", "/smtp-passwords", params={"domain": domain})
+
+    def create_smtp_password(self, domain, name=None):
+        """A new SMTP password; it is in ``password`` and returned only once. Works over SMTP only."""
+        return self._request("POST", "/smtp-passwords", json={"domain": domain, "name": name})
+
+    def delete_smtp_password(self, password_id):
+        return self._request("DELETE", "/smtp-passwords/{0}".format(quote(str(password_id), safe="")))
+
+    def list_api_keys(self):
+        """Needs a Full access key."""
+        return self._request("GET", "/api-keys")
+
+    def create_api_key(self, name, access=None, domain=None):
+        """``access``: "sending", "agent", "full" (default) or a list of permissions; ``domain`` limits
+        the key to one verified domain. The new key is in ``key`` and returned only once."""
+        return self._request("POST", "/api-keys", json={"name": name, "access": access, "domain": domain})
+
+    def revoke_api_key(self, key_id):
+        return self._request("DELETE", "/api-keys/{0}".format(quote(str(key_id), safe="")))
 
     def get_inbound_message(self, message_id):
         """A received message with its attachment list (no file content)."""

@@ -26,9 +26,11 @@ pip install zasend
 ## Quick Start
 
 ```python
+import os
+
 from zasend import ZaSend
 
-client = ZaSend(api_key="sk_live_...")
+client = ZaSend(api_key=os.environ["ZASEND_API_KEY"])
 
 result = client.send_email(
     from_email="zaSend <noreply@zasend.com>",
@@ -40,7 +42,18 @@ result = client.send_email(
 print(result["message_id"])
 ```
 
-You can use an Account API Key (`sk_live_...`) for all methods. A Domain Sending Key (`dsk_live_...`) is restricted to sending email from one verified domain. In the zaSend dashboard the Domain Sending Key is shown as the **SMTP password** for that domain.
+### Which key do I need?
+
+Create API keys on the **API keys** page of the dashboard. Each key has an access level and can be limited to one domain:
+
+| Access | Use it for |
+| --- | --- |
+| Sending only | Apps that only send: `send_email`, `send_batch`, `get_email`, `get_rate_limits` |
+| Agent | Sending plus reading received email (`list_inbound_messages`, `get_inbound_message`) |
+| Full access | Everything, including domains, templates, webhooks, SMTP passwords and API keys |
+| Custom | Pick permissions: send, status, inbound, smtp, templates, suppressions, webhooks, domains |
+
+If a key lacks a permission the call raises `APIError` with `status_code` 403 and `missing_permission` (for example `"inbound"`). SMTP passwords (`smtp_live_...`) are for SMTP apps and don't work with this SDK; older domain keys (`dsk_live_...`) can still send.
 
 ## Send HTML Email
 
@@ -94,7 +107,8 @@ client.send_template_email(
 
 ```python
 # settings.py
-ZASEND_API_KEY = "sk_live_..."
+import os
+ZASEND_API_KEY = os.environ["ZASEND_API_KEY"]
 
 # anywhere in your app
 from django.conf import settings
@@ -156,14 +170,19 @@ ok = verify_webhook_signature(
 | `list_suppressions(...)` / `add_suppression(email, ...)` / `delete_suppression(id)` | Manage suppression list entries |
 | `list_webhooks()` / `create_webhook(url, events)` / `delete_webhook(id)` | Manage signed delivery webhooks |
 | `list_templates()` / `create_template(...)` / `get_template(id)` / `update_template(id, ...)` / `delete_template(id)` | Manage email templates |
+| `list_inbound_messages(limit=, domain=, to=, unread=)` / `get_inbound_message(id)` | Read received email |
+| `list_smtp_passwords(domain=)` / `create_smtp_password(domain, name=)` / `delete_smtp_password(id)` | SMTP passwords for SMTP apps (the new password is returned once) |
+| `list_api_keys()` / `create_api_key(name, access=, domain=)` / `revoke_api_key(id)` | Manage API keys (needs Full access) |
 
 ## Error Handling
 
 ```python
+import os
+
 from zasend import APIError, RateLimitError, ValidationError, ZaSend
 
 try:
-    ZaSend("sk_live_...").send_email(
+    ZaSend(os.environ["ZASEND_API_KEY"]).send_email(
         from_email="Acme <noreply@acme.com>",
         to="user@example.com",
         subject="Hello",
@@ -174,7 +193,10 @@ except RateLimitError as exc:
 except ValidationError as exc:
     print("Invalid request:", exc)
 except APIError as exc:
-    print("zaSend API error:", exc)
+    if exc.missing_permission:
+        print("This key needs the permission:", exc.missing_permission)
+    else:
+        print("zaSend API error:", exc)
 ```
 
 ## Links
@@ -192,9 +214,11 @@ MIT
 Attachments are enabled per account. Build them from files and send:
 
 ```python
+import os
+
 from zasend import ZaSend, attachment_from_file
 
-client = ZaSend("sk_live_...", timeout=30)
+client = ZaSend(os.environ["ZASEND_API_KEY"], timeout=30)
 client.send_email(
     idempotency_key="order-1042",  # a retry within 24h returns the first result
     from_email="billing@yourdomain.com",

@@ -169,3 +169,36 @@ def test_verify_webhook_signature_v2():
     assert not verify_webhook_signature_v2(body, "s3cret", header, now=1700001000)
     assert not verify_webhook_signature_v2(body + " ", "s3cret", header, now=1700000100)
     assert not verify_webhook_signature_v2(body, "s3cret", "garbage", now=1700000100)
+
+
+def test_smtp_password_api_key_and_inbox_methods():
+    session = Session(Response({"ok": True}))
+    client = ZaSend("key", base_url="https://example.test/api/v1", session=session)
+    client.list_smtp_passwords(domain="acme.com")
+    client.create_smtp_password("acme.com", name="WordPress")
+    client.delete_smtp_password("pw/1")
+    client.list_api_keys()
+    client.create_api_key("Bot", access="agent", domain="acme.com")
+    client.create_api_key("Plain")
+    client.revoke_api_key("k1")
+    client.list_inbound_messages(limit=5, unread=True)
+    seen = [(args[0], args[1].replace("https://example.test/api/v1", ""), kwargs.get("json"), kwargs.get("params"))
+            for args, kwargs in session.calls]
+    assert seen == [
+        ("GET", "/smtp-passwords", None, {"domain": "acme.com"}),
+        ("POST", "/smtp-passwords", {"domain": "acme.com", "name": "WordPress"}, None),
+        ("DELETE", "/smtp-passwords/pw%2F1", None, None),
+        ("GET", "/api-keys", None, None),
+        ("POST", "/api-keys", {"name": "Bot", "access": "agent", "domain": "acme.com"}, None),
+        ("POST", "/api-keys", {"name": "Plain"}, None),
+        ("DELETE", "/api-keys/k1", None, None),
+        ("GET", "/inbound", None, {"limit": 5, "unread": "1"}),
+    ]
+
+
+def test_missing_permission_is_on_the_error():
+    body = {"error": "forbidden", "message": "This API key doesn't have inbound access", "missing_permission": "inbound"}
+    with pytest.raises(APIError) as caught:
+        ZaSend("key", session=Session(Response(body, 403, False))).list_inbound_messages()
+    assert caught.value.status_code == 403
+    assert caught.value.missing_permission == "inbound"
