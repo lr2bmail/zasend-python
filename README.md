@@ -168,11 +168,14 @@ ok = verify_webhook_signature(
 | `get_rate_limits()` | Fetch daily usage and limits |
 | `list_domains()` / `add_domain(domain)` / `verify_domain(id)` / `delete_domain(id)` | Manage sending domains |
 | `list_suppressions(...)` / `add_suppression(email, ...)` / `delete_suppression(id)` | Manage suppression list entries |
-| `list_webhooks()` / `create_webhook(url, events)` / `delete_webhook(id)` | Manage signed delivery webhooks |
+| `list_webhooks()` / `create_webhook(url, events, domain=None)` / `delete_webhook(id)` | Manage signed delivery webhooks |
 | `list_templates()` / `create_template(...)` / `get_template(id)` / `update_template(id, ...)` / `delete_template(id)` | Manage email templates |
-| `list_inbound_messages(limit=, domain=, to=, unread=)` / `get_inbound_message(id)` | Read received email |
+| `list_inbound_messages(limit=, domain=, to=, unread=)` / `get_inbound_message(id, mark_read=False)` | Read received email (stays unread unless `mark_read`) |
+| `mark_inbound_read(id)` / `mark_inbound_unread(id)` | Change a received email's read state |
+| `reply_to_inbound_message(id, text=, html=, from_=, cc=, mark_read=)` | Reply in the same conversation |
 | `list_smtp_passwords(domain=)` / `create_smtp_password(domain, name=)` / `delete_smtp_password(id)` | SMTP passwords for SMTP apps (the new password is returned once) |
-| `list_api_keys()` / `create_api_key(name, access=, domain=)` / `revoke_api_key(id)` | Manage API keys (needs Full access) |
+| `list_api_keys()` / `create_api_key(name, access=, domain=, address=)` / `revoke_api_key(id)` | Manage API keys (needs Full access); `address` limits a key to one address |
+| `create_upload(path)` / `create_upload_link()` | Upload a file once and attach it as `{"upload_id": ...}`; a one-time upload link needs no key |
 
 ## Error Handling
 
@@ -228,3 +231,20 @@ client.send_email(
     attachments=[attachment_from_file("invoice.pdf")],
 )
 ```
+
+### Large files, or the same file many times
+
+Upload once, then attach by id to any number of emails for 24 hours:
+
+```python
+upload = client.create_upload("catalog.pdf")
+client.send_email(
+    from_email="sales@yourdomain.com",
+    to="customer@example.com",
+    subject="Our catalog",
+    text="The catalog is attached.",
+    attachments=[{"upload_id": upload["upload_id"]}],
+)
+```
+
+`create_upload_link()` returns a one-time URL that accepts one file for 15 minutes without the API key (`curl -F "file=@catalog.pdf" <upload_url>`), for a tool or AI agent that should not hold the key.

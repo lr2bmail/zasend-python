@@ -129,8 +129,12 @@ class ZaSend:
     def list_webhooks(self):
         return self._request("GET", "/webhooks")
 
-    def create_webhook(self, url, events):
-        return self._request("POST", "/webhooks", json={"url": url, "events": events})
+    def create_webhook(self, url, events, domain=None):
+        """domain: send only this domain's events (default: all domains)."""
+        body = {"url": url, "events": events}
+        if domain:
+            body["domain"] = domain
+        return self._request("POST", "/webhooks", json=body)
 
     def delete_webhook(self, webhook_id):
         return self._request("DELETE", "/webhooks/{0}".format(webhook_id))
@@ -170,17 +174,52 @@ class ZaSend:
         """Needs a Full access key."""
         return self._request("GET", "/api-keys")
 
-    def create_api_key(self, name, access=None, domain=None):
+    def create_api_key(self, name, access=None, domain=None, address=None):
         """``access``: "sending", "agent", "full" (default) or a list of permissions; ``domain`` limits
-        the key to one verified domain. The new key is in ``key`` and returned only once."""
-        return self._request("POST", "/api-keys", json={"name": name, "access": access, "domain": domain})
+        the key to one verified domain, ``address`` to one address on it (for an AI agent). The new key
+        is in ``key`` and returned only once."""
+        return self._request("POST", "/api-keys",
+                             json={"name": name, "access": access, "domain": domain, "address": address})
+
+    def create_upload(self, file, filename=None):
+        """Upload a file once and attach it to any number of emails for 24 hours as
+        ``{"upload_id": ...}``. ``file`` is a path or an open binary file. Returns ``upload_id``,
+        ``filename``, ``content_type``, ``size`` and ``expires_at``."""
+        if isinstance(file, (str, os.PathLike)):
+            with open(file, "rb") as handle:
+                return self.create_upload(handle, filename or os.path.basename(file))
+        name = filename or os.path.basename(getattr(file, "name", "") or "attachment")
+        return self._request("POST", "/uploads", files={"file": (name, file)})
+
+    def create_upload_link(self):
+        """A one-time link that accepts one file for 15 minutes without the API key, for a tool
+        that should not hold the key. Returns ``upload_id``, ``upload_url`` and a curl example."""
+        return self._request("POST", "/upload-links")
 
     def revoke_api_key(self, key_id):
         return self._request("DELETE", "/api-keys/{0}".format(quote(str(key_id), safe="")))
 
-    def get_inbound_message(self, message_id):
+    def mark_inbound_read(self, message_id):
+        return self._request("POST", "/inbound/{0}/read".format(message_id))
+
+    def mark_inbound_unread(self, message_id):
+        return self._request("POST", "/inbound/{0}/unread".format(message_id))
+
+    def reply_to_inbound_message(self, message_id, text=None, html=None, from_=None, cc=None, bcc=None,
+                                 subject=None, mark_read=None, idempotency_key=None):
+        """Reply in the same conversation; recipient and "Re:" subject are filled in.
+
+        Sent from the address the message was sent to unless ``from_`` is given. The received
+        message is marked read after replying unless ``mark_read=False``.
+        """
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        return self._request("POST", "/inbound/{0}/reply".format(message_id), json={
+            "text": text, "html": html, "from": from_, "cc": cc, "bcc": bcc, "subject": subject,
+            "mark_read": mark_read}, headers=headers)
+
+    def get_inbound_message(self, message_id, mark_read=False):
         """A received message with its attachment list (no file content)."""
-        return self._request("GET", "/inbound/{0}".format(message_id))
+        return self._request("GET", "/inbound/{0}".format(message_id), params={"mark_read": "1" if mark_read else None})
 
     def download_inbound_attachment(self, message_id, index):
         """The bytes of one attachment of a received message (``index`` is the attachment id)."""
@@ -190,12 +229,13 @@ class ZaSend:
         """The original received message (.eml) as bytes."""
         return self._request("GET", "/inbound/{0}/raw".format(message_id), binary=True)
 
-    def _request(self, method, path, json=None, params=None, headers=None, binary=False):
+    def _request(self, method, path, json=None, params=None, headers=None, binary=False, files=None):
         headers = dict(headers or {}, **{
             "Authorization": "Bearer {0}".format(self.api_key),
             "Accept": "*/*" if binary else "application/json",
         })
         clean_params = {k: v for k, v in (params or {}).items() if v is not None}
+        extra = {"files": files} if files is not None else {}  # multipart upload; requests sets the boundary
         response = self._session.request(
             method,
             "{0}{1}".format(self.base_url, path),
@@ -203,6 +243,7 @@ class ZaSend:
             json={k: v for k, v in (json or {}).items() if v is not None} if json is not None else None,
             params=clean_params or None,
             timeout=self.timeout,
+            **extra
         )
 
         if response.status_code == 204:

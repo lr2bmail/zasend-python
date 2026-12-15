@@ -182,6 +182,23 @@ def test_smtp_password_api_key_and_inbox_methods():
     client.create_api_key("Plain")
     client.revoke_api_key("k1")
     client.list_inbound_messages(limit=5, unread=True)
+    client.get_inbound_message("m1", mark_read=True)
+    client.mark_inbound_read("m1")
+    client.mark_inbound_unread("m1")
+    client.reply_to_inbound_message("m1", text="Thanks", mark_read=False)
+    inbox = [(args[0], args[1].replace("https://example.test/api/v1", ""), kwargs.get("json"), kwargs.get("params"))
+             for args, kwargs in session.calls[-4:]]
+    assert inbox[0][:2] == ("GET", "/inbound/m1") and inbox[0][3] == {"mark_read": "1"}
+    assert [c[:2] for c in inbox[1:3]] == [("POST", "/inbound/m1/read"), ("POST", "/inbound/m1/unread")]
+    assert inbox[3][1] == "/inbound/m1/reply"
+    assert {k: v for k, v in inbox[3][2].items() if v is not None} == {"text": "Thanks", "mark_read": False}
+    del session.calls[-4:]
+    client.create_webhook("https://h.test/a", ["bounced"])
+    client.create_webhook("https://h.test/b", ["bounced"], domain="acme.com")
+    hooks = [kwargs.get("json") for args, kwargs in session.calls[-2:]]
+    assert hooks == [{"url": "https://h.test/a", "events": ["bounced"]},
+                     {"url": "https://h.test/b", "events": ["bounced"], "domain": "acme.com"}]
+    del session.calls[-2:]
     seen = [(args[0], args[1].replace("https://example.test/api/v1", ""), kwargs.get("json"), kwargs.get("params"))
             for args, kwargs in session.calls]
     assert seen == [
@@ -202,3 +219,41 @@ def test_missing_permission_is_on_the_error():
         ZaSend("key", session=Session(Response(body, 403, False))).list_inbound_messages()
     assert caught.value.status_code == 403
     assert caught.value.missing_permission == "inbound"
+
+
+def test_create_upload_sends_the_file_as_multipart(tmp_path):
+    path = tmp_path / "invoice.pdf"
+    path.write_bytes(b"%PDF-1.4 test")
+    session = Session(Response({"upload_id": "up_1", "filename": "invoice.pdf"}, status_code=201))
+    client = ZaSend("key", base_url="https://example.test/api/v1", session=session)
+
+    result = client.create_upload(str(path))
+
+    args, kwargs = session.calls[0]
+    assert args == ("POST", "https://example.test/api/v1/uploads")
+    name, handle = kwargs["files"]["file"]
+    assert name == "invoice.pdf"
+    assert kwargs["json"] is None
+    assert result["upload_id"] == "up_1"
+
+    with open(path, "rb") as handle:
+        client.create_upload(handle, filename="renamed.pdf")
+    assert session.calls[1][1]["files"]["file"][0] == "renamed.pdf"
+
+
+def test_upload_link_and_key_for_one_address():
+    session = Session(Response({"upload_id": "up_2", "upload_url": "https://zasend.com/api/v1/uploads/t"}, status_code=201))
+    client = ZaSend("key", base_url="https://example.test/api/v1", session=session)
+
+    assert client.create_upload_link()["upload_id"] == "up_2"
+    assert session.calls[0][0] == ("POST", "https://example.test/api/v1/upload-links")
+
+    client.create_api_key("Support agent", access="agent", domain="acme.com", address="support@acme.com")
+    assert session.calls[1][1]["json"] == {"name": "Support agent", "access": "agent", "domain": "acme.com",
+                                           "address": "support@acme.com"}
+
+
+def test_plain_requests_send_no_files_argument():
+    session = Session(Response({"success": True}))
+    ZaSend("key", base_url="https://example.test/api/v1", session=session).send_email(to="a@b.c")
+    assert "files" not in session.calls[0][1]

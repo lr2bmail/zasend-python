@@ -20,4 +20,4 @@ __all__ = [
     "verify_webhook_signature_v2",
 ]
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
